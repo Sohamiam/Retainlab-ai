@@ -1,93 +1,132 @@
-# RetainLab AI (Phases 1 to 3)
+# RetainLab AI
 
-A SaaS churn and retention project. **Phases 1 to 3 exist.** There is no agent, evaluation harness or frontend yet.
+Churn prediction and retention experiment backend, built on the IBM Telco Customer
+Churn dataset relabelled as SaaS accounts.
 
-## Contents
-- PostgreSQL 16 + pgvector: customers, billing, experiment assignments, playbooks
-- MongoDB 7: clickstream events, support tickets, evaluation traces (indexes only)
-- Seeding from the IBM Telco Customer Churn dataset (generated fallback if offline)
-- 75 retention playbooks with 384-dimension embeddings
-- FastAPI app with `/` and `/health`
+> **Portfolio project.** Billing, clickstream, support tickets, playbooks and
+> experiment outcomes are synthetic. Nothing here shows real business impact.
 
-## Quick start
-Needs Python 3.11, Docker with Compose, and `make`.
+## What it does
 
-```bash
-make setup          # creates .env and venv, downloads data and embedding model
-make up             # starts Postgres and MongoDB
-make test
-make seed
-make train          # writes models and metrics to backend/artifacts
-make experiment     # assigns at-risk accounts and prints the analysis
-make run-api        # leave running
-curl http://localhost:8000/health   # in a second terminal; expect "status":"ok"
+- Loads accounts and billing into PostgreSQL, and behaviour data into MongoDB
+- Stores 75 retention playbooks with 384-dimension embeddings in pgvector
+- Benchmarks Logistic Regression, Random Forest and a PyTorch fusion network
+- Runs a simulated three-arm A/B test with proper statistical checks
+- Serves health and experiment reports through FastAPI
+
+```mermaid
+flowchart LR
+    D[Telco CSV] --> S[Seeding]
+    S --> PG[(PostgreSQL + pgvector)]
+    S --> M[(MongoDB)]
+    D --> F[Feature pipeline]
+    PG --> F
+    M --> F
+    F --> T[Model benchmark]
+    T --> E[A/B experiment]
+    E --> PG
+    PG --> API[FastAPI]
 ```
 
-If you ran an earlier version, run `docker compose down -v` first so the new
-schema is applied (this deletes the database contents).
+## Tech stack
 
-## About the data
-- Telco is a consumer telecom dataset, relabelled here as SaaS accounts.
-- Company names, billing, clickstream, tickets and playbooks are synthetic.
-- Playbook outcome figures are invented and marked `[SYNTHETIC EXAMPLE]`.
-- Behaviour data never reads the churn label. It follows a simulated risk flag
-  based on contract, tenure and payment method, so it adds no real predictive
-  signal beyond those attributes. Do not present model scores as real-world results.
+Python 3.11, FastAPI, SQLAlchemy, PostgreSQL 16, pgvector, MongoDB 7, pandas,
+scikit-learn, PyTorch, SciPy, sentence-transformers, Docker Compose, pytest
 
-## Expected counts after `make seed`
-7,043 customers, 7,043 invoices, 75 playbooks, 11,315 tickets and about 596,000
-clickstream events.
+## Quick start
 
-## Model benchmark (Phase 2)
+You need Python 3.11, Docker with Compose, and `make`. On Windows, use WSL.
+Run these from the project root:
 
-Stratified 70/15/15 split, seed 42. Preprocessing is fitted on the training set, the
-F1 threshold and early stopping use validation, and the table shows the test set.
+```bash
+make setup        # virtual environment, dependencies, dataset, embedding model
+make up           # PostgreSQL and MongoDB
+make test
+make seed         # load data
+make train        # benchmark the models
+make experiment   # simulated A/B test
+make run-api      # http://localhost:8000/docs
+```
 
-| Model | PR-AUC | ROC-AUC | F1 | Brier | p95 ms |
-|---|---|---|---|---|---|
-| Logistic Regression | 0.634 | 0.846 | 0.616 | 0.137 | 0.06 |
-| Random Forest | 0.655 | 0.848 | 0.624 | 0.135 | 4.82 |
-| PyTorch Fusion Net | 0.613 | 0.841 | 0.609 | 0.139 | 0.16 |
-| LogReg without behaviour features | 0.647 | 0.850 | 0.626 | 0.136 | - |
+`make down` stops the databases. `make clean` also **deletes** the database volumes,
+virtual environment, downloaded data and trained models.
 
-Test churn rate (PR-AUC of random guessing): 0.265. Selected on validation PR-AUC: Random Forest.
+| Endpoint | Returns |
+|---|---|
+| `GET /health` | Database status |
+| `GET /experiments/{experiment_id}` | Experiment analysis, e.g. `retention-001` |
 
-How to read it:
-- The three models are close. On 1,057 test accounts, with one split, these gaps are
-  too small to call a clear winner.
-- The simulated behaviour features show no benefit, which is expected because they
-  never see the churn label.
-- Billing status and retry count are simulated too.
-- p95 is model inference for one account on the build machine, without feature preparation.
-- "Fusion" means three numeric branches (attributes, 90-day activity, behaviour totals).
-  It does not use ticket text.
+The database passwords in `.env.example` are for local development only.
 
-## Experiment engine (Phase 3)
+## Model benchmark
 
-**Outcomes are simulated. No offer was sent to anyone.**
+Stratified 70/15/15 split, seed 42. Preprocessing is fitted on training data only.
+The F1 threshold and early stopping use validation data. Scores below are from the
+test set (1,057 accounts).
 
-- Eligible: accounts that have not churned and score 0.30 or higher with the Random Forest.
-  The scores include accounts the model trained on.
-- Arms: control, flat_discount, ai_playbook (a label only; no agent exists yet).
-- Assignment is a hash of experiment and account ID. Re-running never reassigns anyone.
-- Assumed retention lifts: discount +6 points, playbook +8 points. Assumed cost as a
-  share of MRR: 15% and 5%.
-- Analysis: sample ratio mismatch check, two-proportion z-test against control, 95%
-  intervals, Holm correction, Welch test on net MRR, minimum detectable lift.
-- API: `GET /experiments/retention-001`
+| Model | PR-AUC | ROC-AUC | F1 | Brier |
+|---|---|---|---|---|
+| Logistic Regression | 0.634 | 0.846 | 0.616 | 0.137 |
+| Random Forest | 0.655 | 0.848 | 0.624 | 0.135 |
+| PyTorch Fusion Net | 0.613 | 0.841 | 0.609 | 0.139 |
+| Logistic Regression, no behaviour features | 0.647 | 0.850 | 0.626 | 0.136 |
 
-Example run (1,089 accounts):
+Random guessing gives a PR-AUC of about 0.265. Lower Brier is better.
+
+- The gaps are too small to name a clear winner from one split.
+- The neural network did not beat the simpler models.
+- Behaviour features showed no benefit. They are simulated without reading the churn
+  label, which avoids leakage.
+- The fusion network uses numeric inputs only, not ticket text.
+
+## A/B experiment (simulated)
+
+Active accounts with a Random Forest risk score of at least 0.30 are assigned by hash
+to one of three arms. Retention lifts are **assumed** (discount +6 points, playbook
++8 points), as are offer costs (15% and 5% of monthly revenue).
 
 | Arm | Accounts | Retained | Net MRR per account |
 |---|---|---|---|
-| control | 391 | 55.8% | $42.48 |
-| flat_discount | 341 | 59.8% | $38.80 |
-| ai_playbook | 357 | 66.1% | $46.53 |
+| Control | 391 | 55.8% | $42.48 |
+| Flat discount | 341 | 59.8% | $38.80 |
+| AI playbook (label only) | 357 | 66.1% | $46.53 |
 
-The playbook retention lift is 10.4 points (95% interval 3.4 to 17.3, adjusted p = 0.008).
-The discount lift is not significant, and neither net MRR difference is. The minimum
-detectable lift is about 11.7 points, so this sample is too small for effects of the
-assumed size. A significant result can easily overstate the true effect.
+Analysis covers sample ratio mismatch, two-proportion z-tests, 95% intervals, Holm
+correction, Welch tests on net MRR and minimum detectable lift.
 
-`make seed` clears assignments. To compare a different setup, use a new ID:
-`backend/venv/bin/python -m backend.app.experiments.run --id retention-002`
+- Only the playbook retention lift is significant (adjusted p = 0.008).
+- Neither net MRR difference is significant.
+- The minimum detectable lift is about 11.7 points, so the test is underpowered for
+  the assumed effects.
+- Risk scores include accounts used to train the model.
+
+## Project structure
+
+```
+backend/
+  app/
+    data/          dataset loading and playbook seeding
+    db/            PostgreSQL schema and database clients
+    ml/            features, fusion network, benchmark
+    experiments/   assignment, simulation, statistics
+    config.py
+    main.py        FastAPI app
+  tests/
+  requirements.txt
+docker-compose.yml
+Makefile
+.env.example
+```
+
+## Limitations and roadmap
+
+- No retention agent, LLM integration or prompt evaluation yet
+- No frontend yet
+- No authentication; run it locally only
+- Playbook outcome figures are invented and tagged `[SYNTHETIC EXAMPLE]`
+
+## Data source
+
+[IBM Telco Customer Churn](https://github.com/IBM/telco-customer-churn-on-icp4d).
+It is downloaded at setup. If the download fails, a generated substitute is used and
+results will differ from those above.
